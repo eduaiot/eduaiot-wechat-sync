@@ -230,11 +230,13 @@ export default class EduaiotWechatSyncPlugin extends Plugin {
   private imported = new Map<string, string>();
 
   async onload() {
-    const saved = (await this.loadData()) as Partial<Settings> | null;
+    const saved = (await this.loadData()) as (Partial<Settings> & { imported?: Record<string, string> }) | null;
     this.settings = { ...DEFAULT_SETTINGS, ...saved };
+    delete (this.settings as Settings & { imported?: Record<string, string> }).imported;
+    this.imported = new Map(Object.entries(saved?.imported || {}));
     if (this.settings.folder === '微信视频') {
       this.settings.folder = DEFAULT_SETTINGS.folder;
-      await this.saveData(this.settings);
+      await this.savePluginData();
     }
     this.addSettingTab(new SettingTab(this.app, this));
     this.addCommand({ id: 'sync-now', name: '立即同步', callback: () => void this.sync(true) });
@@ -247,8 +249,12 @@ export default class EduaiotWechatSyncPlugin extends Plugin {
 
   async saveSettings() {
     if (!this.settings.transcribe) this.settings.summarize = false;
-    await this.saveData(this.settings);
+    await this.savePluginData();
     this.restartTimer();
+  }
+
+  private async savePluginData() {
+    await this.saveData({ ...this.settings, imported: Object.fromEntries(this.imported) });
   }
 
   restartTimer() {
@@ -393,11 +399,12 @@ export default class EduaiotWechatSyncPlugin extends Plugin {
           }
           continue;
         }
+        let path = this.imported.get(item.id);
         try {
-          let path = this.imported.get(item.id);
           if (!path) {
             path = await this.importItem(item);
             this.imported.set(item.id, path);
+            await this.savePluginData();
             count++;
           }
           await this.report(item.id, 'done', {
@@ -405,8 +412,11 @@ export default class EduaiotWechatSyncPlugin extends Plugin {
             asrDelivered: item.asr?.status === 'ok',
             summaryDelivered: item.summary?.status === 'ok' && !!item.summary.data
           });
+          this.imported.delete(item.id);
+          await this.savePluginData();
         } catch (e) {
           console.error('[eduaiot-wechat-sync] 导入失败', item, e);
+          if (path) continue;
           await this.report(item.id, 'fail', { reason: (e as Error).message || '导入失败' }).catch(() => {});
         }
       }
